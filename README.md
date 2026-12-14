@@ -1,4 +1,6 @@
-# web-chat
+﻿# web-chat
+
+**[Live demo](https://boburjon98.github.io/web-chat/)** · Streaming OpenAI-compatible chat
 
 Streaming chat client for any **OpenAI-compatible** API (Groq, OpenAI, OpenRouter, Ollama, etc.).
 
