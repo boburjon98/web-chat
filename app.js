@@ -1,4 +1,5 @@
 const KEYS = ["baseUrl", "apiKey", "model", "system"];
+const MAX_TURNS = 24;
 const messagesEl = document.getElementById("messages");
 const form = document.getElementById("form");
 const input = document.getElementById("input");
@@ -6,6 +7,7 @@ const sendBtn = document.getElementById("send");
 const settingsStatus = document.getElementById("settingsStatus");
 
 let history = [];
+let abortController = null;
 
 function loadSettings() {
   for (const k of KEYS) {
@@ -21,6 +23,12 @@ function saveSettings() {
   settingsStatus.textContent = "Saved locally.";
 }
 
+function trimHistory() {
+  if (history.length > MAX_TURNS) {
+    history = history.slice(history.length - MAX_TURNS);
+  }
+}
+
 function addBubble(role, text) {
   const el = document.createElement("div");
   el.className = `msg ${role}`;
@@ -33,15 +41,34 @@ function addBubble(role, text) {
   return body;
 }
 
+function setBusy(busy) {
+  sendBtn.disabled = busy;
+  sendBtn.textContent = busy ? "Stop" : "Send";
+}
+
 document.getElementById("save").addEventListener("click", saveSettings);
 document.getElementById("clear").addEventListener("click", () => {
+  if (abortController) abortController.abort();
   history = [];
   messagesEl.innerHTML = "";
   addBubble("system", "Chat cleared.");
+  setBusy(false);
+});
+
+sendBtn.addEventListener("click", (e) => {
+  if (sendBtn.textContent === "Stop" && abortController) {
+    e.preventDefault();
+    abortController.abort();
+  }
 });
 
 form.addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (abortController) {
+    abortController.abort();
+    return;
+  }
+
   const text = input.value.trim();
   if (!text) return;
 
@@ -50,6 +77,10 @@ form.addEventListener("submit", async (e) => {
   const model = document.getElementById("model").value.trim();
   const system = document.getElementById("system").value.trim();
 
+  if (!baseUrl || !model) {
+    addBubble("system", "Base URL and model are required.");
+    return;
+  }
   if (!apiKey) {
     addBubble("system", "Add an API key in the sidebar first.");
     return;
@@ -59,9 +90,11 @@ form.addEventListener("submit", async (e) => {
   input.value = "";
   addBubble("user", text);
   history.push({ role: "user", content: text });
+  trimHistory();
 
   const assistantBody = addBubble("assistant", "");
-  sendBtn.disabled = true;
+  abortController = new AbortController();
+  setBusy(true);
 
   const payload = {
     model,
@@ -80,12 +113,14 @@ form.addEventListener("submit", async (e) => {
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify(payload),
+      signal: abortController.signal,
     });
 
     if (!res.ok) {
       const errText = await res.text();
       throw new Error(`${res.status}: ${errText.slice(0, 280)}`);
     }
+    if (!res.body) throw new Error("Response has no body (streaming unsupported)");
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -117,14 +152,19 @@ form.addEventListener("submit", async (e) => {
       }
     }
 
-    if (!full) {
-      assistantBody.textContent = "(empty response)";
-    }
+    if (!full) assistantBody.textContent = "(empty response)";
     history.push({ role: "assistant", content: full || "(empty response)" });
+    trimHistory();
   } catch (err) {
-    assistantBody.textContent = `Error: ${err.message}`;
+    if (err.name === "AbortError") {
+      assistantBody.textContent = (assistantBody.textContent || "") + "\n[stopped]";
+    } else {
+      assistantBody.textContent = `Error: ${err.message}`;
+      history.pop();
+    }
   } finally {
-    sendBtn.disabled = false;
+    abortController = null;
+    setBusy(false);
     input.focus();
   }
 });
